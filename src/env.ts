@@ -14,13 +14,21 @@ const base64ByteLength = (s: string): number => {
   return (s.length / 4) * 3 - padding;
 };
 const b64Key32 = z.string().refine((s) => base64ByteLength(s) === 32, 'must be base64 of 32 bytes');
-// "k2:<b64>,k1:<b64>"; T2 checks that each key decodes to 32 bytes.
+// "k2:<b64>,k1:<b64>": ids unique, each key base64 of exactly 32 bytes (T2 keyring re-checks).
 const keyRing = z
   .string()
   .regex(
     /^k\d+:[A-Za-z0-9+/=]+(,k\d+:[A-Za-z0-9+/=]+)*$/,
     'must look like "k2:<base64>,k1:<base64>"',
-  );
+  )
+  .refine(
+    (ring) => ring.split(',').every((entry) => base64ByteLength(entry.split(':')[1] ?? '') === 32),
+    'every key must be base64 of 32 bytes',
+  )
+  .refine((ring) => {
+    const ids = ring.split(',').map((entry) => entry.split(':')[0]);
+    return new Set(ids).size === ids.length;
+  }, 'key ids must be unique');
 const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
 
 export const serverSchema = {

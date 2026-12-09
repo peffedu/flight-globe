@@ -70,6 +70,16 @@ describe('src/env.ts', () => {
     );
   });
 
+  it('key_ring_keys_must_be_32_bytes_and_unique', () => {
+    const short = Buffer.alloc(16, 1).toString('base64');
+    expect(() => parseEnv({ ...validEnv(), ENCRYPTION_KEYS: `k2:${KEY2},k1:${short}` })).toThrow(
+      /32 bytes/,
+    );
+    expect(() => parseEnv({ ...validEnv(), ENCRYPTION_KEYS: `k2:${KEY2},k2:${KEY1}` })).toThrow(
+      /unique/,
+    );
+  });
+
   it('admin_emails_split_lowercased', () => {
     const env = parseEnv({ ...validEnv(), ADMIN_EMAILS: ' Owner@Example.com, ,b@x.io ' });
     expect(env.ADMIN_EMAILS).toEqual(['owner@example.com', 'b@x.io']);

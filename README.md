@@ -29,6 +29,14 @@ pnpm test:e2e                    # Playwright smoke: builds + starts the app loc
 pnpm db:check                    # schema.ts and ./drizzle in sync (CI "migrations" job)
 ```
 
+DB tests (`tests/db/*.test.ts`) run on in-memory PGlite with the committed `./drizzle` migrations;
+no local Postgres is needed. Schema changes: edit `src/server/db/schema.ts`, run
+`pnpm db:generate`, review and commit the SQL (rules at the top of `schema.ts`).
+
+Encryption key rotation: add `k<N+1>` to `ENCRYPTION_KEYS`, set `ENCRYPTION_ACTIVE_KEY_ID`,
+deploy, then `pnpm db:rotate-key --dry-run` and `pnpm db:rotate-key` (idempotent), then drop the
+old key. Generate keys with `openssl rand -base64 32`.
+
 `SKIP_ENV_VALIDATION=1` skips env validation; use it for lint/typecheck only.
 
 ## Layout and rules
