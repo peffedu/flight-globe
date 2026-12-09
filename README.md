@@ -1,0 +1,85 @@
+# Flight Globe
+
+Hosted web app: Google sign-in, then a separate Connect Gmail step (`gmail.readonly`). It finds
+flight emails, extracts the flights with the user's own LLM key, and shows them on a 3D globe with
+stats and an editable table. Specs live in `docs/specs/` (`CONTEXT.md`, `DECISIONS.md`, `T1`..`T19`).
+
+Stack: Next.js 16 (App Router) + TypeScript strict, pnpm, Auth.js v5, Neon Postgres + Drizzle,
+Inngest, globe.gl, zod, Vitest, Playwright. Hosted on Vercel.
+
+## Local setup
+
+Requirements: Node 22 (`.nvmrc`), pnpm 10 via Corepack (`corepack enable`).
+
+```sh
+pnpm install
+cp .env.example .env.local   # fill in, see "Environment variables"
+pnpm db:migrate              # applies ./drizzle to DATABASE_URL_UNPOOLED
+pnpm dev                     # http://localhost:3000
+pnpm dev:all                 # next dev + Inngest dev server (http://localhost:8288), from T3 on
+```
+
+Checks (the same ones CI runs):
+
+```sh
+pnpm format:check && pnpm lint   # ESLint flat config + Prettier
+pnpm typecheck                   # next typegen && tsc --noEmit
+pnpm test                        # Vitest (pnpm test --coverage: src/domain needs 90% lines)
+pnpm test:e2e                    # Playwright smoke: builds + starts the app locally
+pnpm db:check                    # schema.ts and ./drizzle in sync (CI "migrations" job)
+```
+
+`SKIP_ENV_VALIDATION=1` skips env validation; use it for lint/typecheck only.
+
+## Layout and rules
+
+See `docs/specs/CONTEXT.md` for the full layout. Enforced by lint and tests:
+
+- `src/domain` is pure TypeScript: no imports from `src/server`, React, Next, Node built-ins,
+  DB/LLM SDKs or `@/env`, no `fetch`/`process`/`window`, no `.tsx`. `zod` is allowed.
+- UI (`src/components`, pages, layouts) never imports `@/server/db` or `@/server/crypto`.
+- Every module under `src/server/**` starts with `import 'server-only';`.
+- No `innerHTML`/`outerHTML` assignment, `insertAdjacentHTML` or `dangerouslySetInnerHTML` in `src`.
+- Only `src/env.ts` reads `process.env` (scripts and root config files excepted).
+- Route groups: `(public)` (privacy, terms, goodbye, waitlist, beta; no session) and `(app)`
+  (globe, flights, review, settings, admin). `src/proxy.ts` excludes the public paths; a test
+  checks every `(public)` page is excluded.
+
+## Environment variables
+
+`src/env.ts` owns every variable (D15). `.env.example` lists all of them with comments, and
+`.env.ci` holds fake CI values; a test keeps the three in sync. To add a variable, add it to all
+three in the same PR.
+
+`next build` validates the env and fails on a missing or malformed var. On Vercel,
+`assertDeployEnv()` adds deploy rules: Inngest keys present and `INNGEST_DEV` unset; production
+needs `RESEND_API_KEY` and rejects `SCAN_FAKE_DEPS=1`; previews need `AUTH_REDIRECT_PROXY_URL` and
+`SCAN_FAKE_DEPS=1`.
+
+Connect Gmail is disabled on Vercel previews (A11): Google only redirects to the registered
+localhost/prod `/api/gmail/callback`, so previews run scans on fake deps. Use
+`isGmailConnectEnabled()` from `@/env`.
+
+## Deploy
+
+Vercel project with the Neon (one DB branch per preview) and Inngest integrations. Build command
+`pnpm vercel-build` runs `scripts/migrate.ts` against `DATABASE_URL_UNPOOLED`, then `next build`.
+Migrations must be backward compatible with the previous deploy (expand/contract). Merging to
+`main` deploys prod; every PR gets a preview URL. CI (`.github/workflows/ci.yml`) runs lint,
+typecheck, test and migrations on every PR, and the Playwright smoke test against each preview.
+
+Step-by-step setup (GitHub, Vercel, Neon, Inngest, env values per environment):
+[`docs/setup/T1-external-setup.md`](docs/setup/T1-external-setup.md).
+
+## Google OAuth
+
+GCP project id: `TBD` (fill in after creating it). One OAuth client `flight-globe-web` in
+**Testing** mode with scopes `openid`, `userinfo.email`, `userinfo.profile`, `gmail.readonly` and
+four redirect URIs (Auth.js and Connect Gmail callbacks, localhost and prod). A second client
+`flight-globe-dev` is recommended for localhost. Full steps:
+[`docs/setup/T1-external-setup.md#3-google-cloud-oauth-testing-mode`](docs/setup/T1-external-setup.md#3-google-cloud-oauth-testing-mode).
+
+### Adding a tester
+
+Google Auth Platform > Audience > Test users > Add users > their Google email (max 100 in
+Testing). From T18 on, also invite them in the app's beta admin.
