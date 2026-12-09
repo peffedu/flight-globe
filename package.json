@@ -24,7 +24,7 @@
     "db:generate": "NODE_OPTIONS=--conditions=react-server drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:check": "NODE_OPTIONS=--conditions=react-server drizzle-kit check && pnpm db:generate && git diff --exit-code -- drizzle/ && test -z \"$(git status --porcelain -- drizzle/)\"",
-    "db:studio": "NODE_OPTIONS=--conditions=react-server drizzle-kit studio"
+    "db:studio": "NODE_OPTIONS=--conditions=react-server drizzle-kit studio",
   },
   "dependencies": {
     "@neondatabase/serverless": "1.2.2",
@@ -39,6 +39,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "@eslint/js": "10.0.1",
     "@next/eslint-plugin-next": "16.5.1",
     "@playwright/test": "1.65.2",
