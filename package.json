@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@10.34.9",
   "engines": {
-    "node": ">=22 <23"
+    "node": ">=22.15 <23"
   },
   "scripts": {
     "dev": "next dev",
@@ -31,6 +31,7 @@
     "@neondatabase/serverless": "1.2.2",
     "@t3-oss/env-nextjs": "0.13.11",
     "drizzle-orm": "0.45.4",
+    "inngest": "4.27.0",
     "next": "16.5.1",
     "postgres": "4.3.0",
     "react": "19.3.1",
@@ -42,6 +43,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.6.3",
     "@eslint/js": "10.0.1",
+    "@inngest/test": "1.0.0",
     "@next/eslint-plugin-next": "16.5.1",
     "@playwright/test": "1.65.2",
     "@types/node": "22.20.7",
@@ -68,6 +70,9 @@
       "esbuild",
       "sharp",
       "unrs-resolver"
+    ],
+    "ignoredBuiltDependencies": [
+      "protobufjs"
     ]
   }
 }
