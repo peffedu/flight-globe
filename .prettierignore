@@ -1,0 +1,10 @@
+pnpm-lock.yaml
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+drizzle/
+next-env.d.ts
+# Specs are authored elsewhere and kept verbatim.
+docs/specs/

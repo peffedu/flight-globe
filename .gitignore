@@ -1,0 +1,32 @@
+# deps
+node_modules/
+.pnpm-store/
+
+# next / build
+.next/
+out/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# env: only .env.example and .env.ci (fake values) are committed
+.env
+.env*.local
+.env.development
+.env.production
+
+# private data, never committed (O3): the real reference CSV lives at REFERENCE_CSV_PATH
+/private/
+*.real.csv
+
+# misc
+.DS_Store
+.vercel
+*.log
