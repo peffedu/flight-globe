@@ -9,14 +9,14 @@ Inngest, globe.gl, zod, Vitest, Playwright. Hosted on Vercel.
 
 ## Local setup
 
-Requirements: Node 22 (`.nvmrc`), pnpm 10 via Corepack (`corepack enable`).
+Requirements: Node 22.15+ (`.nvmrc`; Inngest's OpenTelemetry deps need >= 22.15), pnpm 10 via Corepack (`corepack enable`).
 
 ```sh
 pnpm install
 cp .env.example .env.local   # fill in, see "Environment variables"
 pnpm db:migrate              # applies ./drizzle to DATABASE_URL_UNPOOLED
 pnpm dev                     # http://localhost:3000
-pnpm dev:all                 # next dev + Inngest dev server (http://localhost:8288), from T3 on
+pnpm dev:all                 # next dev + Inngest dev server (http://localhost:8288)
 ```
 
 Checks (the same ones CI runs):
@@ -38,6 +38,28 @@ deploy, then `pnpm db:rotate-key --dry-run` and `pnpm db:rotate-key` (idempotent
 old key. Generate keys with `openssl rand -base64 32`.
 
 `SKIP_ENV_VALIDATION=1` skips env validation; use it for lint/typecheck only.
+
+## Background jobs (Inngest, T3)
+
+Code: `src/server/jobs/` (client, typed events, `guard.ts`, `progress.ts`, `scans.ts`, the scan
+pipeline under `scan/`, the daily cron), served at `/api/inngest` (Node runtime,
+`maxDuration = 300`, Vercel Fluid compute). `src/server/errors.ts` is the only error vocabulary.
+
+- `pnpm dev:all` runs `next dev` and `inngest-cli dev` with `INNGEST_DEV=1`; the dev dashboard at
+  http://localhost:8288 lists 5 functions (`scan-pipeline` + its failure handler,
+  `scan-process-batch`, `scan-on-cancelled`, `legs-promote-departed`) and can trigger the cron.
+- `SCAN_FAKE_DEPS=1` runs the whole pipeline on `scan/fakes.ts` (no Gmail, no LLM; a synthetic
+  Gmail source is created per user). `FAKE_FAIL_RATE` makes a share of messages fail. Required on
+  previews, rejected in production.
+- Real step bodies are ports (`scan/ports.ts`): T7 lister/fetch, T8 extraction, T9 reconcile,
+  wired in `scan/deps.ts`. Until they land, a scan without fake deps fails fast.
+- Scan API: `POST /api/scans`, `GET /api/scans/:id`, `POST /api/scans/:id/cancel`, and the
+  `startScanAction` server action (`src/app/(app)/scan-actions.ts`).
+- Tests (`tests/jobs/`) run the functions in-process with `@inngest/test` on PGlite and fake deps.
+- On Vercel the Inngest integration sets `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` for
+  production and preview and syncs the app on each deploy; `/api/inngest` is outside the proxy
+  matcher (signature auth). Preview syncs need Vercel deployment protection bypass configured in
+  the integration.
 
 ## Layout and rules
 
