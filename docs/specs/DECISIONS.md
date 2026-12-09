@@ -1,0 +1,150 @@
+# Flight Globe: merge decisions (these override CONTEXT.md and any spec)
+
+The six spec drafts in specs/ were written in parallel and disagree in places. Every decision below is final. Where a spec says otherwise, the spec gets changed. Task numbering is T1..T19 (T19 is new).
+
+## Owner decisions
+- **O1 Sign-in and Gmail are separate steps.**
+  - Auth.js Google sign-in asks only for `openid email profile`. No Google tokens are kept for sign-in: the CHECK constraint that keeps the `accounts` token columns NULL stays.
+  - Gmail access is a separate "Connect Gmail" OAuth flow, owned by T5. It uses its own route handlers, `src/app/api/gmail/connect/route.ts` and `src/app/api/gmail/callback/route.ts`, with scope `gmail.readonly`, `access_type=offline`, `prompt=consent`, `include_granted_scopes=true`, and a state/PKCE check. Its tokens are stored encrypted on `email_sources`.
+  - The 7-day testing-mode expiry only affects `email_sources` (`needs_reauth`); the sign-in session stays valid.
+  - Disconnect Gmail (T17) revokes only the Gmail grant.
+  - T17's disclosure checkbox is shown before Connect Gmail, not before sign-in.
+  - T1's consent screen and redirect URIs include the Gmail callback.
+  - The epic wording changes from "grants Gmail in the same step" to "sign-in, then a Connect Gmail step".
+- **O2 Passenger names are stored; email subjects are not.**
+  - `flight_legs.passenger_names text[]` holds full names as printed (e.g. "PEFFERS/RYAN MR", "Ryan Peffers").
+  - New `traveler_names` setting holds the owner's name variants as they appear on tickets. Store it as a `user_traveler_names` table (user_id, name_normalized, display), cascading on user delete. It is pre-filled from the Google profile name and edited on the settings page. T5 owns the settings UI and T2 the table.
+  - New column `flight_legs.user_on_board` (`'yes'|'no'|'unknown'`), computed by T9. It normalizes passenger names and traveler names (case, diacritics, honorifics, `LAST/FIRST` order) and matches surname plus given-name prefix. With no names it is `unknown`; a count alone is also `unknown`.
+  - T10, T11 and T12 leave out `user_on_board='no'` legs by default. T11 adds a toggle, "Include flights I booked for others".
+  - `source_messages` stores the sender domain only: no subject and no From address. T15 fetches subjects live from Gmail for display.
+  - T17's privacy policy must say passenger names are stored for this purpose and are deleted with the account.
+- **O3 Test data is fully synthetic.**
+  - Committed fixtures and any committed reference CSV use invented names, PNRs, ticket, eCredit, frequent-flyer and card numbers.
+  - The real reference CSV is read from env `REFERENCE_CSV_PATH`, which is gitignored and never committed. T9's harness and the dev seed read it when it is set.
+  - CI uses `tests/fixtures/reference-synthetic.csv`: the same 58-row structure and the same tricky cases, with fake identifiers. T9's named tests use the synthetic PNRs and keep the real PNR in a comment only. Example: `SYN-GO7787`. Use realistic 6-character codes, e.g. map GO7787 to QZ4417, recorded in a mapping table inside T19.
+  - T8's CI PII guard stays.
+- **O4 New task T19: CSV core (M1).**
+  - It contains `src/domain/csv/` (`parseFlightsCsv`, `serializeFlightsCsv`) and the dev seed script `scripts/seed-dev.ts`, both moved out of T2.
+  - It owns the synthetic reference CSV, the mapping table and the round-trip tests.
+  - T13 keeps only the UI and server actions and imports from T19.
+  - Depends on T2 and T4. Blocks T9 (harness), T10 (golden tests) and T13.
+
+## Data model (T2 owns `src/domain/flight.ts`, the types and the `as const` value lists; T2 builds DB enums from them)
+- **D1 FlightLeg additions:**
+  - `departTimeKnown` (boolean, default true)
+  - `airlineLabel` (string | null; the per-leg CSV `airline`)
+  - `fareClass`
+  - `seats`
+  - `passengerNames` (full names)
+  - `userOnBoard`
+  - `deletedAt`
+  - `editedFields` (string[])
+  - `arriveLocal` resolves both `+N` and `-N` offsets.
+- **D2 Booking additions:**
+  - `refs` (jsonb: `{kind: 'airline_pnr'|'ota'|'ticket'|'ecredit', value, carrier?}[]`, with a GIN index)
+  - `refund` (jsonb)
+  - `pointsNote`
+  - `deletedAt`
+  - `cashScope: 'per_ticket'|'total'|'one_passenger'`, plus `cashPassengerName?`
+  - `Points.amount` becomes nullable; non-numeric miles text goes to `pointsNote`.
+- **D3 EvidenceKind:** `message_kind` also allows `'unknown'` for pre-classification.
+- **D4 Single ParseStatus enum:**
+  - `pending | extracted | not_flight | needs_review | failed_fetch | failed_validation | failed_llm | skipped_budget | skipped_duplicate | user_irrelevant`
+  - A separate `parse_reason` text code holds the details.
+  - T15's review state stays its own column.
+  - `skipped_budget` can be reset to `pending`.
+- **D5 Extraction output** goes in `source_messages.extraction jsonb`, replaced (not appended) when a message is reprocessed.
+- **D6 Soft delete** uses `deleted_at` on `flight_legs` and `bookings`; drop T16's `user_deleted_at`. T9 treats deleted rows as tombstones: it matches them and never resurrects or overwrites them. T9 and T13 share one joint test.
+- **D7 Stored status** is `taken|upcoming|cancelled`.
+  - T9 provides `promoteDepartedLegs(now)`; T3 schedules it as a daily Inngest cron.
+  - "Unverified" is a derived badge (taken with no check-in evidence), not a column.
+  - Manual-only legs are those whose only provenance is `manual`/`csv`.
+- **D8 Booking uniqueness** is `(user_id, confirmation, confirmation_scope)`. T9 sets `confirmation_scope` when a PNR is reused. OTA and airline PNR pairs live in `refs`.
+- **D9 Synthetic sources:** manual and CSV edits get `email_sources` rows with provider `manual`/`csv` and one `source_messages` row per import or edit batch, so every Provenance has a `sourceMessageId`.
+- **D10 Money:** costs are integer micro-USD (`bigint cost_micros`). Fares are `Money.amountMinor`.
+- **D11 llm_usage columns:**
+  - `operation` (`classify|extract|extract_retry|validate_key`)
+  - `attempt`
+  - `schema_name`
+  - `price_table_version`
+  - `provider_request_id`
+  - nullable `scan_run_id` and `source_message_id`
+  - `cost_micros`
+- **D12 scan_runs.status:**
+  - `queued|listing|extracting|reconciling|succeeded|partial|paused_budget|failed|cancelled`
+  - A partial unique index allows only one active scan per user.
+  - Budget columns use T16's names: `budget_micros`, `cost_spent_micros`, `cost_reserved_micros`.
+  - Error columns are `error_code` and `error_message`, where `error_code` comes from the single list in `src/server/errors.ts` (D16).
+- **D13 Schema exports:** `schema.ts` exports `USER_SCOPED_TABLES` and `GLOBAL_TABLES`. Every user table cascades from `users`; nothing is set to null on user delete except the `duplicate_of_id` self-reference. T18's `beta_invites`, `beta_slot_ledger` and `waitlist_entries` are added. Also add `beta_metrics_snapshots` (aggregates only, global) so beta metrics survive account deletion.
+
+## Platform
+- **D14 Next 16** (`src/proxy.ts`). The proxy matcher excludes `/api/inngest`, `/api/health`, the `(public)` route group and the Gmail OAuth callback's static assets.
+  - Route groups are `(public)` (privacy, terms, goodbye, waitlist, beta) and `(app)` (globe, flights, review, settings, admin).
+  - Sessions are database sessions; `requireUser()` runs in the layout, actions and handlers.
+- **D15 env names** are owned by T1 `src/env.ts`; everyone uses these names:
+  - **Encryption:** `ENCRYPTION_KEYS` ("id:base64,..."), `ENCRYPTION_ACTIVE_KEY_ID`, `CONTENT_HASH_KEY`. T2's scheme wins; T1 changes.
+  - **Models:** `LLM_ANTHROPIC_MODEL` (default `claude-sonnet-5-5`, the strong/escalation model), `LLM_ANTHROPIC_FAST_MODEL` (default `claude-haiku-5-5`, the extraction default), `LLM_OPENAI_MODEL`, `LLM_OPENAI_FAST_MODEL`. T8 drops `EXTRACTION_MODEL_*`.
+  - **Gmail:** `GOOGLE_OAUTH_TESTING_MODE`, `GMAIL_LOOKBACK_MONTHS=13`.
+  - **Email:** `RESEND_API_KEY`, `EMAIL_FROM`, `OWNER_NOTIFY_EMAIL`.
+  - **Admin and beta:** `ADMIN_EMAILS`, `BETA_GATE`, `WAITLIST_SALT`.
+  - **Scan cost:** `SCAN_MAX_COST_USD=2`, `SCAN_MAX_COST_HARD_CAP_USD=10`.
+  - **Other:** `SENTRY_DSN`, `DATABASE_URL_READONLY`, `REFERENCE_CSV_PATH` (dev/CI only, optional), `SCAN_FAKE_DEPS`.
+- **D16 Errors:** T3's `src/server/errors.ts` (`ScanAbortError` codes, `TransientError`, `MessageError`) is the only error vocabulary. T5, T6 and T7 throw these, and the `scan_runs.error_code` values come from this list.
+- **D17 Budget:** T6's adapter calls T16's `withBudget` whenever `scanRunId` is passed. T8 never reserves budget itself. Unknown model prices throw `UnknownModelPrice`.
+- **D18 T7 owns ingestion:** truncation (3,000-token cap that keeps flight lines) and dedup (Gmail id, Message-ID HMAC, forward detection, content HMAC with `CONTENT_HASH_KEY`). T8 drops its own sha256 dedup and keeps only a hard token cap as a safety net. T8's input type is T7's `FetchedMessage`.
+- **D19 Carrier registry:** `src/server/extraction/registry/` is created by T7 (sender domains, Gmail query terms, `classifyByRules`). T8 adds per-kind prompt overrides and the LLM classifier fallback. T14 adds carriers. One classifier; T7's kind guess is `classifyByRules`.
+- **D20 Scan window:** it applies to email received date: `after = now - GMAIL_LOOKBACK_MONTHS`, `before = now`. The T9 harness pins `after=2025-12-08`.
+- **D21 Scan UI:** T11 owns the Scan button, progress banner, cancel, budget-paused banner (from T16's contract) and re-auth banner (from T5/T18's contract). T3 owns the `startScan` server action and `POST /api/scans`, `GET /api/scans/:id`, `POST /api/scans/:id/cancel`.
+- **D22 Shared UI:** T1 hosts `src/styles/tokens.css` (the prototype's CSS tokens, light and dark), the `next/font` Barlow and Barlow Condensed setup, and the lint rule banning `innerHTML`/`dangerouslySetInnerHTML`. T11 defines their content; T1 creates the files.
+- **D23 Time zone:** `users.time_zone` is set at first sign-in from the browser (T5), with a cookie fallback in T11.
+- **D24 Gmail token helper:** the signature is `getGoogleAccessToken(emailSourceId)`. T17 owns `revokeGoogleToken`.
+- **D25 Email:** Resend `sendEmail` lives in T16 and is shared by T17 and T18.
+- **D26 Deletion:** T17 sends `scan.cancel_requested` for active scans, revokes Gmail, then deletes the user row in one transaction on the Neon WebSocket Pool. `llm_usage` is deleted with the user (no anonymized retention). T18 writes aggregate `beta_metrics_snapshots` weekly.
+- **D27 Libraries and CSV export:**
+  - globe.gl is pinned to 2.46.x and constructed with `new Globe(el, cfg)`.
+  - CSV export is plain by default for an exact round trip, with an optional "spreadsheet-safe" export that escapes `= + - @`.
+
+## Dependencies (authoritative)
+- **M0:**
+  - T1
+  - T2 (needs T1)
+  - T3 (needs T1, T2)
+  - T4 (needs T1)
+- **M1:**
+  - T5 (needs T2)
+  - T6 (needs T2, T3)
+  - T7 (needs T3, T5)
+  - T8 (needs T4, T6, T7, T10-geo)
+  - T19 (needs T2, T4)
+  - T9 (needs T8, T19)
+  - T10 (needs T4, T19 for golden tests)
+  - T11 (needs T3, T10)
+  - T12 (needs T10, T11)
+- **M2:** T13 (needs T9, T19)
+- **M3:**
+  - T14 (needs T8)
+  - T15 (needs T8, T13)
+- **M4:**
+  - T16 (needs T6)
+  - T17 (needs T5, T13)
+  - T18 (needs T16, T17)
+
+## Addenda (from merge pass)
+- A1 Dependencies: T17 also depends on T16 (sendEmail). T18 depends on T16, T17 (T9/T5 transitively).
+- A2 errors.ts adds `BudgetExceededError`; T3 adds `scan.resume_requested` event and `paused_budget` handling; T16 owns `POST /api/scans/:id/extend-budget`.
+- A3 FK rule clarified: user-owned rows cascade from `users`. Links between user-owned rows that are NOT the ownership path (e.g. llm_usage.scan_run_id, source_messages.first/last_seen_scan_run_id, problem_reports.scan_run_id, duplicate_of_id) may be `on delete set null`. T17's FK test asserts: every table in USER_SCOPED_TABLES reaches `users` via a cascade chain; set-null allowed only on non-ownership columns listed in an allowlist exported from schema.ts.
+- A4 Revoking the Gmail token with include_granted_scopes may revoke Google's whole grant for the app; app sign-in session (DB session) survives; next sign-in re-consents basic scopes silently. Document as edge case in T5/T17.
+- A5 problem_reports columns follow T16's request (flight_leg_ids uuid[], booking_ids uuid[], share_consent, status, notified_at).
+- A6 USER_SCOPED_TABLES includes beta_invites only among beta tables; beta_slot_ledger, waitlist_entries, beta_metrics_snapshots are GLOBAL_TABLES; deletion removes waitlist_entries by email.
+- A7 PNR reuse (D8): new confirmation_scope when next trip departs >330 days after previous booking's last leg; value `r<YYYYMMDD>` of first departure (T9 rule; T2 note aligns).
+- A8 T5 traveler-names save action calls T9 `recomputeUserOnBoard(userId)`.
+- A9 T16 also depends on T15 (`manualEditRate`). T7 kindGuess range = extractable EvidenceKind | 'not_flight' | 'unknown'; rescans treat `user_irrelevant` as final.
+- A10 Synthetic PNRs are realistic 6-char codes from T19's mapping table (no `SYN-` prefix).
+- A11 Vercel previews: Connect Gmail callback uses same redirect-proxy approach (state carries origin; prod callback forwards to preview origin from allowlist), or Gmail connect is disabled on previews with SCAN_FAKE_DEPS. Pick in T1/T5; default = disabled on previews + fake deps.
+- A12 Dependency fixes: T5 needs T2, T3 (errors/events). T6 needs T2, T3, T5 (requireUser). T11 needs T3, T5, T10. Forward refs (T5->T17 GmailDisclosure/POLICY_VERSION/revokeGoogleToken; T6->T16 withBudget) are stubs owned by the earlier task, replaced by the later one.
+- A13 `src/domain/names.ts` (normalizeTravelerName) owned by T2 (M0); T5 and T9 import it.
+- A14 UnknownModelPrice extends ScanAbortError code `llm_model_unpriced` in T3's list. No other failure vocabulary exists (T16 FailureReason removed).
+- A15 T7 owns M1 starter carriers in registry (Delta, Air France, JAL, Cathay, Aeromexico, Virgin Atlantic); T14 adds United, American, Southwest, JetBlue, Alaska, Expedia, Chase Travel, KLM. T7 builds `from:` from senderDomains.
+- A16 parse_reason codes list lives in src/domain/flight.ts (T2) and includes T7's codes: fetch_failed, duplicate_message_id, duplicate_content, no_text, attachment_only, llm_refusal, llm_invalid_output, llm_output_truncated, llm_context_too_long, llm_provider_error (+ T8's).
+- A17 T2 adds email_sources.disclosure_version and crypto purpose `gmail_oauth_state`.
+- A18 Disconnect wording: Google revoke drops whole app grant; user stays signed in (DB session). T17 copy says so.
